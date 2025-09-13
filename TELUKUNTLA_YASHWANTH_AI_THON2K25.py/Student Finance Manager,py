@@ -1,0 +1,122 @@
+from flask import Flask, request, jsonify
+import pandas as pd
+import uuid
+import os
+from sklearn.linear_model import LinearRegression
+
+app = Flask(__name__)
+DATA_PATH = "finance_data.csv"
+
+# --- Data Initialization ---
+if not os.path.exists(DATA_PATH):
+    pd.DataFrame(columns=["id", "student_id", "amount", "category", "date", "description"]).to_csv(DATA_PATH, index=False)
+
+CATEGORIES = ["food", "transport", "entertainment", "study", "shopping", "other"]
+
+# --- Expense Categorization ---
+def categorize_expense(description):
+    desc = description.lower()
+    if "food" in desc or "cafe" in desc or "restaurant" in desc:
+        return "food"
+    if "bus" in desc or "taxi" in desc or "uber" in desc or "train" in desc:
+        return "transport"
+    if "movie" in desc or "game" in desc or "concert" in desc:
+        return "entertainment"
+    if "book" in desc or "tuition" in desc or "course" in desc:
+        return "study"
+    if "shop" in desc or "mall" in desc or "clothes" in desc:
+        return "shopping"
+    return "other"
+
+# --- Add Expense ---
+@app.route("/expense", methods=["POST"])
+def add_expense():
+    data = request.get_json()
+    student_id = data.get("student_id", str(uuid.uuid4()))
+    amount = float(data.get("amount", 0))
+    description = data.get("description", "")
+    category = data.get("category") or categorize_expense(description)
+    date = data.get("date")
+    df = pd.read_csv(DATA_PATH)
+    eid = str(uuid.uuid4())
+    df = pd.concat([df, pd.DataFrame([{
+        "id": eid,
+        "student_id": student_id,
+        "amount": amount,
+        "category": category,
+        "date": date,
+        "description": description
+    }])], ignore_index=True)
+    df.to_csv(DATA_PATH, index=False)
+    return jsonify({"message": "Expense added", "id": eid, "category": category})
+
+# --- Predictive Spending Analysis ---
+@app.route("/predict/<student_id>", methods=["GET"])
+def predict_spending(student_id):
+    df = pd.read_csv(DATA_PATH)
+    user_df = df[df["student_id"] == student_id]
+    if user_df.empty or len(user_df) < 2:
+        return jsonify({"prediction": "Not enough data"})
+    user_df["date"] = pd.to_datetime(user_df["date"])
+    user_df = user_df.sort_values("date")
+    user_df["days"] = (user_df["date"] - user_df["date"].min()).dt.days
+    X = user_df[["days"]]
+    y = user_df["amount"]
+    model = LinearRegression().fit(X, y)
+    next_day = user_df["days"].max() + 1
+    pred = model.predict([[next_day]])[0]
+    return jsonify({"predicted_next_spending": round(pred, 2)})
+
+# --- Goal Tracking ---
+GOALS_PATH = "finance_goals.csv"
+if not os.path.exists(GOALS_PATH):
+    pd.DataFrame(columns=["student_id", "goal_name", "target_amount", "current_saved"]).to_csv(GOALS_PATH, index=False)
+
+@app.route("/goal", methods=["POST"])
+def set_goal():
+    data = request.get_json()
+    student_id = data.get("student_id")
+    goal_name = data.get("goal_name")
+    target_amount = float(data.get("target_amount", 0))
+    current_saved = float(data.get("current_saved", 0))
+    df = pd.read_csv(GOALS_PATH)
+    df = pd.concat([df, pd.DataFrame([{
+        "student_id": student_id,
+        "goal_name": goal_name,
+        "target_amount": target_amount,
+        "current_saved": current_saved
+    }])], ignore_index=True)
+    df.to_csv(GOALS_PATH, index=False)
+    return jsonify({"message": "Goal set"})
+
+@app.route("/goal/<student_id>", methods=["GET"])
+def get_goals(student_id):
+    df = pd.read_csv(GOALS_PATH)
+    goals = df[df["student_id"] == student_id].to_dict(orient="records")
+    return jsonify({"goals": goals})
+
+# --- Budget Alerts ---
+@app.route("/alerts/<student_id>", methods=["GET"])
+def budget_alerts(student_id):
+    df = pd.read_csv(DATA_PATH)
+    user_df = df[df["student_id"] == student_id]
+    alerts = []
+    for cat in CATEGORIES:
+        cat_df = user_df[user_df["category"] == cat]
+        total = cat_df["amount"].sum()
+        if total > 500:  # Example threshold
+            alerts.append(f"High spending in {cat}: ₹{total}")
+    return jsonify({"alerts": alerts})
+
+# --- Dashboard Data ---
+@app.route("/dashboard/<student_id>", methods=["GET"])
+def dashboard(student_id):
+    df = pd.read_csv(DATA_PATH)
+    user_df = df[df["student_id"] == student_id]
+    summary = user_df.groupby("category")["amount"].sum().to_dict()
+    recent = user_df.sort_values("date", ascending=False).head(5).to_dict(orient="records")
+    return jsonify({"summary": summary, "recent_expenses": recent})
+
+# --- Main Entry Point ---
+if __name__ == "__main__":
+    app.run(debug=True)
